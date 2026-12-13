@@ -302,8 +302,16 @@ BASE = """<!doctype html>
   label { font-size:13px; font-weight:600; color:var(--muted); display:grid; gap:4px; }
   input, select { font-size:16px; padding:9px 10px; border:1px solid var(--line);
            border-radius:10px; background:#fff; color:var(--ink); width:100%; min-width:0; }
-  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
   .row > * { min-width:0; }
+  input[type="date"] { max-width:100%; min-inline-size:0; }
+  @media (max-width:560px) {
+    /* iOS Safari gives date inputs an intrinsic minimum width that can
+       overflow a narrow grid cell; removing the native appearance lets
+       the field honour width:100% like the Amount field beside it. */
+    input[type="date"] { -webkit-appearance:none; appearance:none; }
+    input[type="date"]::-webkit-date-and-time-value { text-align:left; }
+  }
   .seg { display:flex; gap:8px; }
   .seg label { flex:1; }
   .seg input { display:none; }
