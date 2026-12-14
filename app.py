@@ -13,10 +13,13 @@ Set or reset the password from the server terminal:
 Weekly allowances (when configured in Settings) post automatically
 the first time any page is opened on/after each scheduled weekday.
 """
+import json
 import os
 import secrets
 import sqlite3
 import sys
+import threading
+import urllib.request
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from functools import wraps
@@ -51,6 +54,36 @@ def _load_secret():
 
 app.secret_key = _load_secret()
 
+
+# ---------- instant Kinboard sync ----------
+# After a change is saved, reconcile the ledger with Kinboard's pocket
+# money, entry by entry, over the stock Integration API transactions
+# routes (see tx_sync.py): Kinboard is the source of truth, this ledger
+# is the record-keeping copy, and the reconcile pairs entries with
+# board transactions, pushes ledger-side creates/edits/deletes and
+# pulls board-side changes back. The 5-minute Dagu DAG runs the same
+# reconcile as a backstop. Fire-and-forget on a daemon thread with
+# every error swallowed: a Kinboard hiccup must never break or delay a
+# save. (The bulk full-state push this replaced -- POST
+# /pocket-money/ledger-sync, client in sync/api_sync.py -- is kept
+# unused as a fallback.)
+import tx_sync
+
+KINBOARD_API_URL = os.environ.get("KINBOARD_API_URL", "http://192.168.1.85:3001")
+KINBOARD_API_TOKEN = os.environ.get("KINBOARD_API_TOKEN", "")
+
+
+def _push_kinboard_state():
+    try:
+        tx_sync.reconcile(DB_PATH, KINBOARD_API_URL, KINBOARD_API_TOKEN)
+    except Exception:
+        pass
+
+
+def trigger_kinboard_sync():
+    if not KINBOARD_API_TOKEN:
+        return
+    threading.Thread(target=_push_kinboard_state, daemon=True).start()
 
 def today():
     return datetime.now(TZ).date()
@@ -563,6 +596,7 @@ def add():
           f"{fmt_signed(cents)} to {kid_name(kid_id)}"
           + (f" — “{note}”" if note else "")
           + f" (dated {entry_date}). New balance {fmt(balance(kid_id))}.")
+    trigger_kinboard_sync()
     return redirect(url_for("kid_page", kid_id=kid_id))
 
 
@@ -590,6 +624,7 @@ def edit_entry(eid):
                   + f" ({entry['entry_date']}) → {fmt_signed(cents)}"
                   + (f" “{new_note}”" if new_note else "")
                   + f" ({new_date}). New balance {fmt(balance(entry['kid_id']))}.")
+            trigger_kinboard_sync()
         return redirect(url_for("kid_page", kid_id=entry["kid_id"]))
     return render_template_string(
         EDIT, entry=entry, kid_name=kid_name(entry["kid_id"]), admin=True)
@@ -608,6 +643,7 @@ def delete_entry(eid):
           f"Removed {fmt_signed(entry['amount_cents'])} from {kid_name(entry['kid_id'])}"
           + (f" — “{entry['note']}”" if entry["note"] else "")
           + f" (dated {entry['entry_date']}). New balance {fmt(balance(entry['kid_id']))}.")
+    trigger_kinboard_sync()
     return redirect(url_for("kid_page", kid_id=entry["kid_id"]))
 
 
@@ -645,6 +681,7 @@ def settings():
         c.commit()
         if changes:
             audit("settings", " ".join(changes))
+        trigger_kinboard_sync()
         return redirect(url_for("settings"))
     kids = c.execute("SELECT * FROM kids ORDER BY name").fetchall()
     return render_template_string(SETTINGS, kids=kids, weekdays=WEEKDAYS, admin=True)
